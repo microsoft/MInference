@@ -705,16 +705,24 @@ def bnhd_pool_kernel(
         & (off_h < num_heads - pid_h * BLOCK_SIZE_H)[None, :, None]
         & (off_d < head_dim)[None, None, :]
     )
+    # pad masked lanes so they never win a max / min reduction
+    if pool_type == 1:
+        pad_val = -float("inf")
+    elif pool_type == 2:
+        pad_val = float("inf")
+    else:
+        pad_val = 0.0
     x = tl.load(
         x_ptr
         + off_n[:, None, None] * stride_xn
         + off_h[None, :, None] * stride_xh
         + off_d[None, None, :] * stride_xd,
         mask=x_mask,
-        other=0,
+        other=pad_val,
     )
+    # accumulate sums in fp32 to avoid fp16 overflow
     if pool_type == 0:
-        y = tl.sum(x, axis=0) / cur_block_size_n
+        y = tl.sum(x.to(tl.float32), axis=0) / cur_block_size_n
     elif pool_type == 1:
         y = tl.max(x, axis=0)
     elif pool_type == 2:
@@ -722,9 +730,9 @@ def bnhd_pool_kernel(
     elif pool_type == 3:
         y = tl.max(tl.abs(x), axis=0)
     elif pool_type == 4:
-        y = tl.sum(x, axis=0)
+        y = tl.sum(x.to(tl.float32), axis=0)
     else:
-        y = tl.sum(x, axis=0) / cur_block_size_n
+        y = tl.sum(x.to(tl.float32), axis=0) / cur_block_size_n
     y_ptr = (
         y_ptr + pid_b * stride_yb + pid_n * stride_yn + pid_h * BLOCK_SIZE_H * stride_yh
     )
